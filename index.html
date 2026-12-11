@@ -1,0 +1,205 @@
+
+<!DOCTYPE html>
+<html lang="es">
+<head>
+<meta charset="UTF-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Brazo ESP32</title>
+<style>
+body {
+  background:#10131b;
+  color:white;
+  font-family:Arial;
+  padding:18px;
+}
+.container {max-width:450px;margin:auto}
+.panel {
+  background:#1c2230;
+  padding:18px;
+  border-radius:15px;
+  margin:15px 0;
+}
+button {
+  width:100%;
+  padding:17px;
+  border:0;
+  border-radius:12px;
+  margin-top:10px;
+  background:#2878e5;
+  color:white;
+  font-weight:bold;
+  font-size:16px;
+  touch-action:none;
+}
+.connect {background:#159b72}
+.stop {background:#d83c4b}
+.motor {display:grid;grid-template-columns:1fr 1fr;gap:10px}
+input {width:100%;accent-color:#3194ff}
+label {display:block;margin-top:18px}
+.value {float:right;color:#70b7ff}
+.status{text-align:center;margin-top:12px;color:#ffcc55}
+</style>
+</head>
+<body>
+<div class="container">
+<h2 style="text-align:center">BRAZO ROBÓTICO</h2>
+
+<div class="panel">
+<button class="connect" id="connect">CONECTAR BLUETOOTH</button>
+<div class="status" id="status">Desconectado</div>
+</div>
+
+<div class="panel">
+<label>Hombro <span class="value" id="v1">90°</span></label>
+<input id="h" type="range" min="65" max="115" value="90">
+
+<label>Codo <span class="value" id="v2">90°</span></label>
+<input id="c" type="range" min="55" max="125" value="90">
+
+<label>Pinza <span class="value" id="v3">75°</span></label>
+<input id="p" type="range" min="45" max="105" value="75">
+</div>
+
+<div class="panel">
+<h3>ROTACIÓN DE BASE</h3>
+<label>Velocidad <span class="value" id="sv">180</span></label>
+<input id="speed" type="range" min="100" max="255" value="180">
+
+<div class="motor">
+<button id="left" disabled>◀ IZQUIERDA</button>
+<button id="right" disabled>DERECHA ▶</button>
+</div>
+<button class="stop" id="stop" disabled>DETENER</button>
+</div>
+</div>
+
+<script>
+const SERVICE="4fafc201-1fb5-459e-8fcc-c5c9c331914b";
+const UUID="beb5483e-36e1-4688-b7f5-ea07361b26a8";
+
+let device, characteristic;
+let connected=false;
+let busy=Promise.resolve();
+let motorDirection=0;
+let motorTimer=null;
+
+const $=id=>document.getElementById(id);
+
+function send(command) {
+  if(!connected || !characteristic) return Promise.resolve();
+
+  busy=busy.then(async()=>{
+    if(connected && characteristic) {
+      await characteristic.writeValue(
+        new TextEncoder().encode(command)
+      );
+    }
+  }).catch(()=>{
+    disconnectUI();
+  });
+
+  return busy;
+}
+
+function disconnectUI() {
+  connected=false;
+  stopMotor();
+  $("status").textContent="Desconectado";
+  $("left").disabled=true;
+  $("right").disabled=true;
+  $("stop").disabled=true;
+}
+
+async function connectBLE() {
+  try {
+    $("status").textContent="Buscando ESP32...";
+
+    device=await navigator.bluetooth.requestDevice({
+      filters:[{name:"BrazoESP32"}],
+      optionalServices:[SERVICE]
+    });
+
+    device.addEventListener(
+      "gattserverdisconnected",disconnectUI
+    );
+
+    const server=await device.gatt.connect();
+    const service=await server.getPrimaryService(SERVICE);
+
+    characteristic=await service.getCharacteristic(UUID);
+    connected=true;
+
+    $("status").textContent="Conectado";
+    $("left").disabled=false;
+    $("right").disabled=false;
+    $("stop").disabled=false;
+
+    sendServos();
+
+  } catch(e) {
+    $("status").textContent="Error de conexión";
+  }
+}
+
+$("connect").onclick=connectBLE;
+
+function sendServos() {
+  send(`S,${$("h").value},${$("c").value},${$("p").value}`);
+}
+
+["h","c","p"].forEach((id,i)=>{
+  $(id).addEventListener("input",()=>{
+    $("v"+(i+1)).textContent=$(id).value+"°";
+    sendServos();
+  });
+});
+
+$("speed").oninput=()=>{
+  $("sv").textContent=$("speed").value;
+};
+
+function startMotor(direction) {
+  if(!connected) return;
+
+  motorDirection=direction;
+  clearInterval(motorTimer);
+
+  send(`M,${direction},${$("speed").value}`);
+
+  motorTimer=setInterval(()=>{
+    if(motorDirection!==0) {
+      send(`M,${direction},${$("speed").value}`);
+    }
+  },200);
+}
+
+function stopMotor() {
+  motorDirection=0;
+  clearInterval(motorTimer);
+  motorTimer=null;
+  send("STOP");
+}
+
+function hold(id,direction) {
+  $(id).addEventListener("pointerdown",e=>{
+    e.preventDefault();
+    $(id).setPointerCapture(e.pointerId);
+    startMotor(direction);
+  });
+
+  ["pointerup","pointercancel","lostpointercapture"]
+  .forEach(event=>$(id).addEventListener(event,stopMotor));
+}
+
+hold("left",-1);
+hold("right",1);
+
+$("stop").onclick=stopMotor;
+
+window.addEventListener("blur",stopMotor);
+document.addEventListener("visibilitychange",()=>{
+  if(document.hidden) stopMotor();
+});
+</script>
+</body>
+</html>
